@@ -222,9 +222,9 @@ func (t *Task) StartTime() ktime.Time {
 // flags.
 func (t *Task) MaxRSS(which int32) uint64 {
 	t.tg.pidns.owner.mu.RLock()
-	defer t.tg.pidns.owner.mu.RUnlock()
 
 	maxRSS := uint64(0)
+	includeMM := false
 	switch which {
 	case linux.RUSAGE_CHILDREN:
 		maxRSS = t.tg.childMaxRSS
@@ -233,6 +233,13 @@ func (t *Task) MaxRSS(which int32) uint64 {
 		fallthrough
 	case linux.RUSAGE_SELF, linux.RUSAGE_THREAD:
 		maxRSS = max(maxRSS, t.tg.maxRSS)
+		includeMM = true
+	}
+	t.tg.pidns.owner.mu.RUnlock()
+
+	// As in updateRSSLocked, the TaskSet mutex must not be locked while
+	// reading the MemoryManager's max RSS.
+	if includeMM {
 		t.mu.Lock()
 		mm := t.MemoryManager()
 		t.mu.Unlock()

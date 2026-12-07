@@ -316,9 +316,11 @@ func (*runExitMain) execute(t *Task) taskRunState {
 	// Handle the robust futex list.
 	t.exitRobustList()
 
-	// Update max RSS before releasing the task's MM.
+	// Update max RSS before releasing the task's MM. See updateRSSLocked for
+	// why mmMaxRSS is read before locking the TaskSet mutex.
+	mmMaxRSS := t.MemoryManager().MaxResidentSetSize()
 	t.tg.pidns.owner.mu.Lock()
-	t.updateRSSLocked()
+	t.updateRSSLocked(mmMaxRSS)
 	t.tg.pidns.owner.mu.Unlock()
 
 	// Release the task image resources. Accessing these fields must be
@@ -1319,11 +1321,21 @@ func (t *Task) waitCollectZombieLocked(target *Task, opts *WaitOptions, asPtrace
 	}
 }
 
-// updateRSSLocked updates t.tg.maxRSS.
+// updateRSSLocked updates t.tg.maxRSS given mmMaxRSS, the value returned by
+// t.MemoryManager().MaxResidentSetSize().
+//
+// Callers must obtain mmMaxRSS before locking the TaskSet mutex.
+// MemoryManager.MaxResidentSetSize() locks MemoryManager.activeMu, which can be
+// held while waiting for a platform resource that is only released when a
+// running task is preempted (e.g. a KVM vCPU in AddressSpace.Unmap()). Tasks
+// are preempted by Kernel.runCPUClockTicker(), which must lock the TaskSet
+// mutex for reading. Waiting for activeMu with the TaskSet mutex locked for
+// writing therefore blocks preemption, and can deadlock with the holder of
+// activeMu.
 //
 // Preconditions: The TaskSet mutex must be locked for writing.
-func (t *Task) updateRSSLocked() {
-	if mmMaxRSS := t.MemoryManager().MaxResidentSetSize(); t.tg.maxRSS < mmMaxRSS {
+func (t *Task) updateRSSLocked(mmMaxRSS uint64) {
+	if t.tg.maxRSS < mmMaxRSS {
 		t.tg.maxRSS = mmMaxRSS
 	}
 }
