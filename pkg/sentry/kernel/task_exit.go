@@ -1325,13 +1325,18 @@ func (t *Task) waitCollectZombieLocked(target *Task, opts *WaitOptions, asPtrace
 // t.MemoryManager().MaxResidentSetSize().
 //
 // Callers must obtain mmMaxRSS before locking the TaskSet mutex.
-// MemoryManager.MaxResidentSetSize() locks MemoryManager.activeMu, which can be
-// held while waiting for a platform resource that is only released when a
-// running task is preempted (e.g. a KVM vCPU in AddressSpace.Unmap()). Tasks
-// are preempted by Kernel.runCPUClockTicker(), which must lock the TaskSet
-// mutex for reading. Waiting for activeMu with the TaskSet mutex locked for
-// writing therefore blocks preemption, and can deadlock with the holder of
-// activeMu.
+// MemoryManager.MaxResidentSetSize() locks MemoryManager.activeMu, which may be
+// held for a long time (e.g. across AddressSpace.Unmap()). Tasks are preempted
+// by Kernel.runCPUClockTicker(), which must lock the TaskSet mutex for reading,
+// so waiting for activeMu with the TaskSet mutex locked for writing stalls
+// preemption for as long as activeMu is held. Before #18222, on the KVM
+// platform this could deadlock: Unmap() waited for a vCPU that was only freed
+// by preempting an application task. #18222 reserves a vCPU for page-table
+// operations (except when the host KVM vCPU limit is below two), so on hosts
+// with reserved vCPUs Unmap() no longer deadlocks in that way, but keeping the
+// MM read out of the TaskSet critical section still avoids stalling preemption
+// behind a slow activeMu holder (and still prevents the deadlock when the host
+// KVM vCPU limit is below two).
 //
 // Preconditions: The TaskSet mutex must be locked for writing.
 func (t *Task) updateRSSLocked(mmMaxRSS uint64) {
